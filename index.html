@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CanSat Telemetry Dashboard (HC-12)</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --text: #0f172a;
+      --muted: #64748b;
+      --border: #e2e8f0;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --danger: #ef4444;
+      --danger-bg: #fef2f2;
+      --ok: #10b981;
+      --ok-bg: #ecfdf5;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px;
+      line-height: 1.5;
+    }
+
+    .container { max-width: 1200px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+
+    /* Header */
+    header {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .title-group h1 { font-size: 1.25rem; font-weight: 700; letter-spacing: -0.02em; }
+    .title-group p { font-size: 0.85rem; color: var(--muted); }
+
+    .controls-top { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .status-badge {
+      font-size: 0.8rem;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: #f1f5f9;
+      color: var(--muted);
+    }
+    .status-badge.connected { background: var(--ok-bg); color: var(--ok); }
+
+    button, select, input {
+      font-family: inherit;
+      font-size: 0.85rem;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      padding: 8px 14px;
+      background: var(--card);
+      color: var(--text);
+    }
+    button { cursor: pointer; font-weight: 600; transition: all 0.15s ease; }
+    button:hover { background: #f1f5f9; }
+    button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+    button.primary:hover { background: var(--accent-hover); }
+    button.danger { background: var(--danger); color: #fff; border-color: var(--danger); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    /* Cards Grid */
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .card .label { font-size: 0.8rem; color: var(--muted); font-weight: 600; }
+    .card .value { font-size: 1.75rem; font-weight: 700; letter-spacing: -0.02em; }
+    .card .sub { font-size: 0.75rem; color: var(--muted); }
+    .card.alarm { background: var(--danger-bg); border-color: #fca5a5; }
+    .card.alarm .value { color: var(--danger); }
+
+    /* Charts Grid */
+    .charts-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 12px;
+    }
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+    }
+    .panel h2 { font-size: 0.95rem; font-weight: 700; margin-bottom: 12px; color: var(--text); }
+    .chart-box { position: relative; height: 220px; width: 100%; }
+
+    /* Command Panel & Log */
+    .bottom-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+    @media (max-width: 800px) { .bottom-grid { grid-template-columns: 1fr; } }
+
+    .cmd-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; align-items: center; }
+    .cmd-row input { width: 110px; }
+
+    .log-box {
+      background: #0f172a;
+      color: #e2e8f0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.78rem;
+      border-radius: 10px;
+      padding: 12px;
+      height: 180px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="title-group">
+        <h1>CanSat Telemetry Dashboard</h1>
+        <p>Arduino Nano + HC-12 (Web Serial API)</p>
+      </div>
+      <div class="controls-top">
+        <span id="connStatus" class="status-badge">연결 안 됨</span>
+        <select id="baudRate">
+          <option value="9600" selected>9600 bps</option>
+          <option value="115200">115200 bps</option>
+        </select>
+        <button id="connectBtn" class="primary">HC-12 연결</button>
+        <button id="simBtn">시뮬레이션 시작</button>
+        <button id="exportBtn">CSV 저장</button>
+        <button id="clearBtn">초기화</button>
+      </div>
+    </header>
+
+    <section class="cards">
+      <div class="card" id="distCard">
+        <span class="label">지면 거리 (VL53L0X)</span>
+        <span class="value" id="valDist">- mm</span>
+        <span class="sub" id="subThresh">경보 기준: 40 mm</span>
+      </div>
+      <div class="card" id="buzzCard">
+        <span class="label">능동 부저 / 모드</span>
+        <span class="value" id="valBuzz">OFF</span>
+        <span class="sub" id="subMode">MODE: AUTO</span>
+      </div>
+      <div class="card">
+        <span class="label">가스 농도 (MQ-5)</span>
+        <span class="value" id="valGas">-</span>
+        <span class="sub">아날로그 0 ~ 1023</span>
+      </div>
+      <div class="card">
+        <span class="label">온도 (DHT11)</span>
+        <span class="value" id="valTemp">- °C</span>
+        <span class="sub">NaN 시 배선 확인</span>
+      </div>
+      <div class="card">
+        <span class="label">습도 (DHT11)</span>
+        <span class="value" id="valHum">- %</span>
+        <span class="sub">상대 습도</span>
+      </div>
+    </section>
+
+    <section class="charts-grid">
+      <div class="panel">
+        <h2>거리 변화 (mm)</h2>
+        <div class="chart-box"><canvas id="distChart"></canvas></div>
+      </div>
+      <div class="panel">
+        <h2>가스 농도 (MQ-5 Raw)</h2>
+        <div class="chart-box"><canvas id="gasChart"></canvas></div>
+      </div>
+      <div class="panel">
+        <h2>온도 / 습도</h2>
+        <div class="chart-box"><canvas id="envChart"></canvas></div>
+      </div>
+    </section>
+
+    <section class="bottom-grid">
+      <div class="panel">
+        <h2>원격 제어 (노트북 → 나노)</h2>
+        <div class="cmd-row">
+          <button onclick="sendCommand('BUZZ:ON')">부저 ON</button>
+          <button onclick="sendCommand('BUZZ:OFF')">부저 OFF</button>
+          <button onclick="sendCommand('BUZZ:AUTO')">자동 모드(AUTO)</button>
+          <button onclick="sendCommand('PING')">PING</button>
+        </div>
+        <div class="cmd-row">
+          <input type="number" id="inputDist" value="40" min="10" max="2000" />
+          <button onclick="sendCommand('DIST:' + document.getElementById('inputDist').value)">경보 거리 설정 (mm)</button>
+        </div>
+        <div class="cmd-row">
+          <input type="number" id="inputRate" value="1000" min="200" max="10000" step="100" />
+          <button onclick="sendCommand('RATE:' + document.getElementById('inputRate').value)">송신 주기 설정 (ms)</button>
+        </div>
+        <div class="cmd-row">
+          <input type="text" id="customCmd" placeholder="직접 명령 입력" style="width: 180px;" />
+          <button onclick="sendCustom()">전송</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>수신 로그 (Raw Serial)</h2>
+        <div id="logBox" class="log-box"></div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const MAX_POINTS = 40;
+    let port = null;
+    let reader = null;
+    let writer = null;
+    let readLoopActive = false;
+    let simTimer = null;
+    let csvRows = [["timestamp", "temp_C", "hum_pct", "gas", "dist_mm", "thresh_mm", "mode", "buzz"]];
+
+    const logBox = document.getElementById("logBox");
+    const connStatus = document.getElementById("connStatus");
+    const connectBtn = document.getElementById("connectBtn");
+    const simBtn = document.getElementById("simBtn");
+
+    function appendLog(text) {
+      const time = new Date().toLocaleTimeString("ko-KR", { hour12: false });
+      logBox.textContent += `[${time}] ${text}\n`;
+      logBox.scrollTop = logBox.scrollHeight;
+    }
+
+    // Chart.js 초기화
+    const commonOptions = {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      plugins: { legend: { display: true, labels: { boxWidth: 12, font: { size: 11 } } } },
+      scales: {
+        x: { ticks: { maxTicksLimit: 6, font: { size: 10 } }, grid: { display: false } },
+        y: { beginAtZero: true, ticks: { font: { size: 10 } }, grid: { color: "#f1f5f9" } }
+      }
+    };
+
+    const distChart = new Chart(document.getElementById("distChart"), {
+      type: "line",
+      data: {
+        labels: [],
+        datasets: [{
+          label: "거리 (mm)",
+          data: [],
+          borderColor: "#2563eb",
+          backgroundColor: "rgba(37, 99, 235, 0.08)",
+          fill: true,
+          tension: 0.25,
+          pointRadius: 2
+        }]
+      },
+      options: commonOptions
+    });
+
+    const gasChart = new Chart(document.getElementById("gasChart"), {
+      type: "line",
+      data: {
+        labels: [],
+        datasets: [{
+          label: "가스 (Raw)",
+          data: [],
+          borderColor: "#f59e0b",
+          backgroundColor: "rgba(245, 158, 11, 0.08)",
+          fill: true,
+          tension: 0.25,
+          pointRadius: 2
+        }]
+      },
+      options: commonOptions
+    });
+
+    const envChart = new Chart(document.getElementById("envChart"), {
+      type: "line",
+      data: {
+        labels: [],
+        datasets: [
+          { label: "온도 (°C)", data: [], borderColor: "#ef4444", tension: 0.25, pointRadius: 2 },
+          { label: "습도 (%)", data: [], borderColor: "#06b6d4", tension: 0.25, pointRadius: 2 }
+        ]
+      },
+      options: commonOptions
+    });
+
+    function pushChartData(chart, label, values) {
+      chart.data.labels.push(label);
+      values.forEach((v, idx) => chart.data.datasets[idx].data.push(v));
+      if (chart.data.labels.length > MAX_POINTS) {
+        chart.data.labels.shift();
+        chart.data.datasets.forEach(ds => ds.data.shift());
+      }
+      chart.update();
+    }
+
+    // 수신 패킷 파싱: T:25.1,H:40.0,G:156,D:38,TH:40,MODE:AUTO,BUZZ:1
+    function parsePacket(line) {
+      line = line.trim();
+      if (!line) return;
+      appendLog(line);
+
+      if (line.startsWith("[ACK]")) return;
+
+      const kv = {};
+      line.split(",").forEach(part => {
+        const idx = part.indexOf(":");
+        if (idx > 0) {
+          kv[part.slice(0, idx).trim().toUpperCase()] = part.slice(idx + 1).trim();
+        }
+      });
+
+      if (!("G" in kv) && !("D" in kv)) return;
+
+      const t = parseFloat(kv.T);
+      const h = parseFloat(kv.H);
+      const g = parseInt(kv.G, 10);
+      const dRaw = kv.D;
+      const d = (dRaw && dRaw !== "OUT") ? parseInt(dRaw, 10) : null;
+      const th = kv.TH ? parseInt(kv.TH, 10) : 40;
+      const mode = kv.MODE || "AUTO";
+      const buzz = kv.BUZZ === "1";
+
+      // 카드 업데이트
+      document.getElementById("valTemp").textContent = isNaN(t) ? "NaN" : `${t.toFixed(1)} °C`;
+      document.getElementById("valHum").textContent = isNaN(h) ? "NaN" : `${h.toFixed(1)} %`;
+      document.getElementById("valGas").textContent = isNaN(g) ? "-" : `${g}`;
+      document.getElementById("valDist").textContent = (d === null || isNaN(d)) ? "OUT" : `${d} mm`;
+      document.getElementById("subThresh").textContent = `경보 기준: ${th} mm`;
+      document.getElementById("valBuzz").textContent = buzz ? "ON" : "OFF";
+      document.getElementById("subMode").textContent = `MODE: ${mode}`;
+
+      document.getElementById("distCard").classList.toggle("alarm", d !== null && d <= th);
+      document.getElementById("buzzCard").classList.toggle("alarm", buzz);
+
+      // 그래프 업데이트
+      const nowLabel = new Date().toLocaleTimeString("ko-KR", { hour12: false });
+      pushChartData(distChart, nowLabel, [d]);
+      pushChartData(gasChart, nowLabel, [isNaN(g) ? null : g]);
+      pushChartData(envChart, nowLabel, [isNaN(t) ? null : t, isNaN(h) ? null : h]);
+
+      // CSV 저장용 기록
+      csvRows.push([
+        new Date().toISOString(),
+        isNaN(t) ? "" : t,
+        isNaN(h) ? "" : h,
+        isNaN(g) ? "" : g,
+        d === null ? "" : d,
+        th,
+        mode,
+        buzz ? 1 : 0
+      ]);
+    }
+
+    // Web Serial API 연결
+    async function connectSerial() {
+      if (!("serial" in navigator)) {
+        alert("이 브라우저는 Web Serial API를 지원하지 않습니다. Chrome 또는 Edge를 사용해 주세요.");
+        return;
+      }
+      if (port) {
+        await disconnectSerial();
+        return;
+      }
+
+      try {
+        port = await navigator.serial.requestPort();
+        const baudRate = parseInt(document.getElementById("baudRate").value, 10);
+        await port.open({ baudRate });
+
+        const textEncoder = new TextEncoderStream();
+        textEncoder.readable.pipeTo(port.writable);
+        writer = textEncoder.writable.getWriter();
+
+        connStatus.textContent = "연결됨";
+        connStatus.classList.add("connected");
+        connectBtn.textContent = "연결 해제";
+        connectBtn.classList.remove("primary");
+        connectBtn.classList.add("danger");
+
+        readLoopActive = true;
+        readSerialLoop();
+      } catch (err) {
+        appendLog("연결 오류: " + err.message);
+        port = null;
+      }
+    }
+
+    async function disconnectSerial() {
+      readLoopActive = false;
+      try {
+        if (reader) { await reader.cancel(); reader = null; }
+        if (writer) { await writer.close(); writer = null; }
+        if (port) { await port.close(); port = null; }
+      } catch (e) {}
+      connStatus.textContent = "연결 안 됨";
+      connStatus.classList.remove("connected");
+      connectBtn.textContent = "HC-12 연결";
+      connectBtn.classList.add("primary");
+      connectBtn.classList.remove("danger");
+    }
+
+    async function readSerialLoop() {
+      const textDecoder = new TextDecoderStream();
+      const readableClosed = port.readable.pipeTo(textDecoder.writable);
+      reader = textDecoder.readable.getReader();
+      let buffer = "";
+
+      try {
+        while (readLoopActive) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += value;
+          const lines = buffer.split("\n");
+          buffer = lines.pop();
+          for (const l of lines) parsePacket(l);
+        }
+      } catch (err) {
+        appendLog("수신 중단: " + err.message);
+      } finally {
+        reader.releaseLock();
+      }
+    }
+
+    async function sendCommand(cmd) {
+      if (!writer) {
+        appendLog(`[로컬] 연결되지 않아 명령 미전송: ${cmd}`);
+        return;
+      }
+      await writer.write(cmd + "\n");
+      appendLog(`[TX] ${cmd}`);
+    }
+
+    function sendCustom() {
+      const el = document.getElementById("customCmd");
+      const val = el.value.trim();
+      if (val) {
+        sendCommand(val);
+        el.value = "";
+      }
+    }
+
+    // 시뮬레이션 모드
+    simBtn.addEventListener("click", () => {
+      if (simTimer) {
+        clearInterval(simTimer);
+        simTimer = null;
+        simBtn.textContent = "시뮬레이션 시작";
+        return;
+      }
+      simBtn.textContent = "시뮬레이션 중지";
+      let step = 0;
+      simTimer = setInterval(() => {
+        step++;
+        const dist = Math.max(15, Math.round(120 + Math.sin(step / 2) * 100));
+        const gas = Math.round(150 + Math.random() * 25);
+        const temp = (24.5 + Math.random() * 0.8).toFixed(1);
+        const hum = (45 + Math.random() * 3).toFixed(1);
+        const buzz = dist <= 40 ? 1 : 0;
+        parsePacket(`T:${temp},H:${hum},G:${gas},D:${dist},TH:40,MODE:AUTO,BUZZ:${buzz}`);
+      }, 1000);
+    });
+
+    // CSV 다운로드
+    document.getElementById("exportBtn").addEventListener("click", () => {
+      const csv = csvRows.map(r => r.join(",")).join("\n");
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `cansat_log_${Date.now()}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    // 초기화
+    document.getElementById("clearBtn").addEventListener("click", () => {
+      [distChart, gasChart, envChart].forEach(c => {
+        c.data.labels = [];
+        c.data.datasets.forEach(ds => ds.data = []);
+        c.update();
+      });
+      logBox.textContent = "";
+      csvRows = [["timestamp", "temp_C", "hum_pct", "gas", "dist_mm", "thresh_mm", "mode", "buzz"]];
+    });
+
+    connectBtn.addEventListener("click", connectSerial);
+  </script>
+</body>
+</html>
